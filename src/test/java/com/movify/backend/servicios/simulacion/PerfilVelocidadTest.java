@@ -81,6 +81,12 @@ class PerfilVelocidadTest {
         var doble = new SimulacionViajes.Estado(1, 2, "destino", "pausada", 1, L.largo(), 0, 64, 32, L.en(0), 1, 0);
         assertThat(doble.multiplicador()).isEqualTo(2.0);
         assertThat(doble.velocidadActualKmh()).isZero(); // en pausa
+        // 4x = 95 km/h fijos, sea taxi (28) o moto (32): la app lo sigue viendo como "4x"
+        var rapidoTaxi = new SimulacionViajes.Estado(1, 2, "destino", "pausada", 1, L.largo(), 0, 95, 28, L.en(0), 1, 0);
+        var rapidoMoto = new SimulacionViajes.Estado(1, 2, "destino", "pausada", 1, L.largo(), 0, 95, 32, L.en(0), 1, 0);
+        assertThat(rapidoTaxi.multiplicador()).isEqualTo(4.0);
+        assertThat(rapidoMoto.multiplicador()).isEqualTo(4.0);
+        assertThat(SimulacionViajes.VELOCIDAD_X4_KMH).isLessThanOrEqualTo(SimulacionViajes.VELOCIDAD_CONTROL_MAX_KMH);
     }
 
     @Test

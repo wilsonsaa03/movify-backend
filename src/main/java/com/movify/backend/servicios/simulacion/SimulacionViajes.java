@@ -141,14 +141,20 @@ public class SimulacionViajes {
             return v <= 0 ? 0 : restanteVirtual / (v / 3.6);
         }
 
-        /** Cuántas veces la velocidad realista (1x, 2x, 4x). */
+        /** Cuántas veces la velocidad realista (1x, 2x, 4x). El 4x es la velocidad fija de prueba (95 km/h). */
         public double multiplicador() {
+            if (velocidadMostradaKmh > 0 && Math.abs(velocidadKmh - VELOCIDAD_X4_KMH) < 0.05) return 4;
             return velocidadMostradaKmh > 0 ? Math.round(velocidadKmh / velocidadMostradaKmh * 10) / 10.0 : 1;
         }
     }
 
     /** Multiplicadores de los controles de prueba (sobre la velocidad realista del vehículo). */
     static final Set<Double> MULTIPLICADORES = Set.of(1.0, 2.0, 4.0);
+    /**
+     * El 4x no multiplica: es una velocidad fija de crucero para probar rápido (taxi y moto).
+     * Antes era 4 × la realista: 112 km/h en taxi y 128 en moto, que pasaba el máximo de 120 y daba error.
+     */
+    static final double VELOCIDAD_X4_KMH = 95;
 
     /** Lo máximo que acepta la base (V26). */
     static final double VELOCIDAD_MAXIMA_KMH = 5000;
@@ -292,8 +298,10 @@ public class SimulacionViajes {
                 .filter(e -> Objects.equals(e.conductorId(), conductorId));
         double[] inicio;
         if (previo.isPresent()) {
-            // Sigue desde donde va el vehículo (fin de la recogida o mitad del viaje si cambió el destino)
-            inicio = new double[] { previo.get().posicion().lat(), previo.get().posicion().lng() };
+            Estado p = previo.get();
+            RutaSimulada anterior = ruta(id, p.version());
+            double[] fin = anterior == null ? null : anterior.vertice(anterior.vertices() - 1);
+            inicio = inicioEtapa(fase, p.fase(), new double[] { p.posicion().lat(), p.posicion().lng() }, fin);
         } else if (RECOGIDA.equals(fase)) {
             inicio = ubicacionConductor(conductorId, origen);
         } else {
@@ -354,6 +362,19 @@ public class SimulacionViajes {
         tiempoReal.publicar(id, "simulacion", Map.of("estado", inicial, "fase", fase));
         log.info("Simulación: servicio {} fase {} · {} m por {} vértices ({})", id, fase,
                 Math.round(ruta.distanciaM()), ruta.geometria().size(), ruta.perfil());
+    }
+
+    /**
+     * De dónde sale la ruta de una etapa nueva cuando ya había simulación.
+     *  - Recogida → destino: SIEMPRE desde el final de la ruta de recogida (la tienda, el origen o su acceso por la
+     *    calle). Si el conductor marcó "Llegué" y "Ya lo recogí" seguidos y el reloj no alcanzó a ver en_origen, el
+     *    vehículo simulado podía ir a mitad de camino y la ruta salía de ahí directo al destino, sin pasar por la
+     *    recogida (pasó en un domicilio: fue a la casa sin ir a la tienda).
+     *  - Misma etapa (cambió el destino o se reasignó): desde donde va el vehículo.
+     */
+    static double[] inicioEtapa(String faseNueva, String fasePrevia, double[] posicionPrevia, double[] finRutaPrevia) {
+        if (DESTINO.equals(faseNueva) && RECOGIDA.equals(fasePrevia) && finRutaPrevia != null) return finRutaPrevia;
+        return posicionPrevia;
     }
 
     /** ¿El vehículo ya pasó por la parada en la ruta anterior de esta misma fase? */
@@ -545,7 +566,7 @@ public class SimulacionViajes {
                     if (multiplicador != null) {
                         if (!MULTIPLICADORES.contains(multiplicador)) throw new ReglaNegocioException(400, "La velocidad debe ser 1x, 2x o 4x");
                         double base = e.velocidadMostradaKmh() > 0 ? e.velocidadMostradaKmh() : e.velocidadKmh();
-                        pedida = base * multiplicador;
+                        pedida = multiplicador == 4.0 ? VELOCIDAD_X4_KMH : base * multiplicador;
                     }
                     if (pedida == null || pedida < VELOCIDAD_CONTROL_MIN_KMH || pedida > VELOCIDAD_CONTROL_MAX_KMH) {
                         throw new ReglaNegocioException(400, "La velocidad debe estar entre 5 y 120 km/h");
