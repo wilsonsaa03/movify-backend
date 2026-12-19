@@ -4,7 +4,7 @@ Aplicación web para la gestión de servicios de transporte, domicilios y encomi
 
 ## Aplicación desplegada
 
-https://movify.ds2.eleuleo.com
+www.movify.dabliusoluciones.tech/
 
 ## Tablero de Gestión
 
