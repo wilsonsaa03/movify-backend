@@ -10,10 +10,11 @@ https://movify.ds2.eleuleo.com
 
 https://correounivalle-team-uf7r0vnw.atlassian.net/jira/software/projects/MOVIFY/boards/100?sprintStarted=true&sprints=102&atlOrigin=eyJpIjoiNmY5MGU3YzM5Y2Q2NGQ3NWIwNmQ2MjA4NDAwYzhkNzMiLCJwIjoiaiJ9
 
-##Integrantes
+## Integrantes
 
-Wilson steven saa valencia - scrum master
-diego torres caicedo
+- Wilson Steven Saa Valencia: Product Owner y desarrollador full stack
+- Diego Torres Caicedo: Scrum Master y desarrollador frontend
+- Brayan Ocoró: líder técnico de backend
 
 ##Repositorios
 
