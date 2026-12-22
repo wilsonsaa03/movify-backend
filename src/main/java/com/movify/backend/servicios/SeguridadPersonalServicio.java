@@ -1,16 +1,21 @@
 package com.movify.backend.servicios;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.movify.backend.autenticacion.sms.SmsEnviador;
 import com.movify.backend.comun.AccesoDenegadoException;
 import com.movify.backend.comun.ActorBd;
 import com.movify.backend.comun.Datos;
+import com.movify.backend.comun.DespuesDelCommit;
 import com.movify.backend.comun.RecursoNoEncontradoException;
 import com.movify.backend.comun.Roles;
 import com.movify.backend.seguridad.SesionActual;
@@ -19,14 +24,20 @@ import com.movify.backend.seguridad.SesionActual;
 @Service
 public class SeguridadPersonalServicio {
 
+    private static final Logger log = LoggerFactory.getLogger(SeguridadPersonalServicio.class);
+    /** Varias alertas seguidas de la misma persona: los contactos reciben un solo SMS en este lapso. */
+    static final int MINUTOS_ENTRE_SMS_SOS = 10;
+
     private final JdbcTemplate db;
     private final SesionActual sesion;
     private final ActorBd actor;
+    private final SmsEnviador sms;
 
-    public SeguridadPersonalServicio(JdbcTemplate db, SesionActual sesion, ActorBd actor) {
+    public SeguridadPersonalServicio(JdbcTemplate db, SesionActual sesion, ActorBd actor, SmsEnviador sms) {
         this.db = db;
         this.sesion = sesion;
         this.actor = actor;
+        this.sms = sms;
     }
 
     // ───────────── SOS ─────────────
@@ -42,10 +53,75 @@ public class SeguridadPersonalServicio {
             }
         }
         declararActor(yo);
-        // TODO notificaciones: avisar por SMS a contactos_emergencia y al personal de soporte
-        return db.queryForObject("""
+        // Soporte la ve en el panel (alarma de SOS); los contactos de emergencia reciben un SMS con la ubicación
+        Long id = db.queryForObject("""
                 INSERT INTO alertas_sos (usuario_id, servicio_id, lat, lng) VALUES (?, ?, ?, ?) RETURNING id
                 """, Long.class, yo, servicioId, lat, lng);
+        if (avisaContactos(id, yo)) {
+            String texto = "MoviFY: " + primerNombre(yo) + " activo el boton SOS"
+                    + ubicacionTexto(yo, servicioId, lat, lng)
+                    + ". MoviFY ya fue avisado. Si no te responde, llama al 123.";
+            enviarAContactos(yo, texto, id);
+        }
+        return id;
+    }
+
+    /**
+     * true si los contactos deben recibir el SMS de esta alerta: no si la misma persona ya mandó otra en los
+     * últimos minutos (así varios toques seguidos no les llenan el celular de mensajes).
+     */
+    private boolean avisaContactos(Long alertaId, Long yo) {
+        return !Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM alertas_sos a, alertas_sos b
+                                WHERE b.id = ? AND a.usuario_id = ? AND a.id < b.id
+                                  AND a.creado_en > b.creado_en - make_interval(mins => ?))
+                """, Boolean.class, alertaId, yo, MINUTOS_ENTRE_SMS_SOS));
+    }
+
+    /** Ubicación de la alerta; si el celular no la mandó, la última conocida del vehículo del viaje o del conductor. */
+    private String ubicacionTexto(Long yo, Long servicioId, Double lat, Double lng) {
+        if (lat == null || lng == null) {
+            Map<String, Object> u = db.queryForList("""
+                    SELECT ub.lat, ub.lng FROM ubicacion_conductores ub
+                    WHERE ub.conductor_id = COALESCE((SELECT conductor_id FROM servicios WHERE id = ?), ?)
+                      AND ub.actualizado_en > now() - interval '15 minutes'
+                    """, servicioId, yo).stream().findFirst().orElse(null);
+            if (u == null) return "";
+            lat = Datos.num(u.get("lat"));
+            lng = Datos.num(u.get("lng"));
+        }
+        return String.format(Locale.US, ". Ubicacion: https://maps.google.com/?q=%.5f,%.5f", lat, lng);
+    }
+
+    /** ¿Algún contacto de emergencia puede recibir SMS? (los fijos no) */
+    public boolean tengoContactosConCelular() {
+        return Boolean.TRUE.equals(db.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM contactos_emergencia WHERE usuario_id = ? AND telefono LIKE '+573%')",
+                Boolean.class, sesion.usuarioId()));
+    }
+
+    private String primerNombre(Long usuarioId) {
+        String n = db.queryForObject("SELECT split_part(trim(nombres), ' ', 1) FROM usuarios WHERE id = ?", String.class,
+                usuarioId);
+        return n == null || n.isBlank() ? "Un usuario de MoviFY" : n;
+    }
+
+    /** SMS a los contactos con celular (los fijos no reciben SMS), solo cuando la alerta ya quedó guardada. */
+    private void enviarAContactos(Long yo, String texto, Long alertaId) {
+        List<String> celulares = db.queryForList(
+                "SELECT DISTINCT telefono FROM contactos_emergencia WHERE usuario_id = ? AND telefono LIKE '+573%'",
+                String.class, yo);
+        if (celulares.isEmpty()) return;
+        DespuesDelCommit.ejecutar(() -> {
+            for (String cel : celulares) {
+                try {
+                    sms.enviar(cel, texto);
+                } catch (RuntimeException e) {
+                    log.warn("No se pudo avisar a un contacto de emergencia de la alerta {}: {}", alertaId, e.getMessage());
+                }
+            }
+            log.info("Alerta SOS {}: SMS a {} contacto(s) de emergencia", alertaId, celulares.size());
+        });
     }
 
     @Transactional
@@ -55,6 +131,10 @@ public class SeguridadPersonalServicio {
         int n = db.update("UPDATE alertas_sos SET estado = 'falsa_alarma', atendida_en = now() WHERE id = ? AND usuario_id = ? AND estado = 'abierta'",
                 id, yo);
         if (n == 0) throw new RecursoNoEncontradoException("No hay una alerta abierta con ese número");
+        // Si a los contactos les llegó el SMS de esta alerta, se les avisa que todo está bien
+        if (avisaContactos(id, yo)) {
+            enviarAContactos(yo, "MoviFY: " + primerNombre(yo) + " cancelo la alerta SOS: fue sin querer. Todo esta bien.", id);
+        }
     }
 
     // ───────────── PQRS ─────────────

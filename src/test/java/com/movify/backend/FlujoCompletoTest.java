@@ -2,6 +2,13 @@ package com.movify.backend;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -27,9 +34,11 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.movify.backend.autenticacion.sms.SmsEnviador;
 import com.movify.backend.servicios.ProgramadoServicio;
 import com.movify.backend.servicios.TarifaServicio;
 
@@ -67,6 +76,9 @@ class FlujoCompletoTest {
     ProgramadoServicio programados;
     @Autowired
     com.movify.backend.seguridad.VigenciaTokens vigencia;
+    /** El SMS sigue saliendo por consola; el espía deja ver a quién se mandó. */
+    @MockitoSpyBean
+    SmsEnviador sms;
     final ObjectMapper json = new ObjectMapper();
 
     static String tokenCliente, tokenConductor, tokenAdmin, refreshConductor;
@@ -1247,6 +1259,31 @@ class FlujoCompletoTest {
 
         // Un cliente no entra
         assertThat(llamar(get(motivos), tokenCliente, null).getResponse().getStatus()).isEqualTo(403);
+    }
+
+    /** SOS: soporte lo ve y los contactos de emergencia con celular reciben un SMS con la ubicación (uno cada 10 min). */
+    @Test
+    @Order(66)
+    void sosAvisaALosContactosDeEmergencia() throws Exception {
+        ok(post("/api/usuarios/contactos-emergencia"), tokenCliente, Map.of("nombre", "Mamá", "telefono", "3105550142"));
+        ok(post("/api/usuarios/contactos-emergencia"), tokenCliente, Map.of("nombre", "Oficina", "telefono", "6022410000"));
+        clearInvocations(sms);
+
+        Map<String, Object> r = ok(post("/api/sos"), tokenCliente, Map.of("lat", LAT, "lng", LNG));
+        long primera = ((Number) r.get("id")).longValue();
+        assertThat((String) r.get("message")).contains("contactos de emergencia");
+        verify(sms).enviar(eq("+573105550142"), contains("https://maps.google.com/?q=3.88010,-77.03120"));
+        verify(sms, never()).enviar(eq("+576022410000"), anyString()); // el fijo no recibe SMS
+
+        // Otra alerta enseguida: soporte la recibe, pero a los contactos no les llega otro SMS
+        clearInvocations(sms);
+        long segunda = ((Number) ok(post("/api/sos"), tokenCliente, Map.of("lat", LAT, "lng", LNG)).get("id")).longValue();
+        ok(post("/api/sos/" + segunda + "/falsa-alarma"), tokenCliente, null);
+        verify(sms, never()).enviar(anyString(), anyString());
+
+        // Cancelar la primera: a los contactos les llega que fue sin querer
+        ok(post("/api/sos/" + primera + "/falsa-alarma"), tokenCliente, null);
+        verify(sms, times(1)).enviar(eq("+573105550142"), contains("fue sin querer"));
     }
 
     @Test

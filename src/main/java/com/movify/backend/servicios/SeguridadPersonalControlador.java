@@ -35,7 +35,9 @@ public class SeguridadPersonalControlador {
     @PreAuthorize("hasAuthority('seguridad_personal.activar_sos')")
     public Map<String, Object> activarSos(@Valid @RequestBody SosRequest req) {
         Long id = seguridad.activarSos(req.servicioId(), req.lat(), req.lng());
-        return Map.of("id", id, "message", "Alerta enviada. El equipo de soporte ya fue avisado. Si estás en peligro llama al 123.");
+        String contactos = seguridad.tengoContactosConCelular() ? " y le mandamos un SMS a tus contactos de emergencia" : "";
+        return Map.of("id", id, "message", "Alerta enviada. Avisamos a soporte de MoviFY" + contactos
+                + ". Si estás en peligro llama al 123.");
     }
 
     @PostMapping("/sos/{id}/falsa-alarma")
