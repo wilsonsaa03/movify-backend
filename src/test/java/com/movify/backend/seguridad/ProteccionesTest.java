@@ -122,14 +122,32 @@ class ProteccionesTest {
         assertThat(ContextoPeticion.ipCliente(proxy)).isEqualTo("198.51.100.7");
     }
 
+    /** Dokploy: Traefik llega con la IP interna de Docker. Cada persona debe tener su propio límite. */
+    @Test
+    void detrasDeTraefikCadaClienteTieneSuPropioLimite() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            mvc.perform(post("/api/auth/codigo").with(desde("10.0.1.7")).header("X-Forwarded-For", "9.9.9." + i + ", 198.51.100.20"))
+                    .andExpect(status().isOk());
+        }
+        mvc.perform(post("/api/auth/codigo").with(desde("10.0.1.7")).header("X-Forwarded-For", "198.51.100.20"))
+                .andExpect(status().isTooManyRequests());
+        mvc.perform(post("/api/auth/codigo").with(desde("10.0.1.7")).header("X-Forwarded-For", "198.51.100.21"))
+                .andExpect(status().isOk());
+
+        MockHttpServletRequest ipv6 = new MockHttpServletRequest();
+        ipv6.setRemoteAddr("fd00::7");
+        ipv6.addHeader("X-Forwarded-For", "2001:db8::1");
+        assertThat(ContextoPeticion.ipCliente(ipv6)).isEqualTo("2001:db8::1");
+    }
+
     @Test
     void falsificarLaIpNoSaltaElLimite() throws Exception {
         for (int i = 0; i < 5; i++) {
             final int n = i;
-            mvc.perform(post("/api/auth/codigo").with(desde("10.4.0.1")).header("X-Forwarded-For", "9.9.9." + n))
+            mvc.perform(post("/api/auth/codigo").with(desde("203.0.113.50")).header("X-Forwarded-For", "9.9.9." + n))
                     .andExpect(status().isOk());
         }
-        mvc.perform(post("/api/auth/codigo").with(desde("10.4.0.1")).header("X-Forwarded-For", "9.9.9.99"))
+        mvc.perform(post("/api/auth/codigo").with(desde("203.0.113.50")).header("X-Forwarded-For", "9.9.9.99"))
                 .andExpect(status().isTooManyRequests());
     }
 

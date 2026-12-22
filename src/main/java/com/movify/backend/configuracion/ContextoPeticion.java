@@ -1,5 +1,8 @@
 package com.movify.backend.configuracion;
 
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.Locale;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -26,16 +29,17 @@ public record ContextoPeticion(String ip, String userAgent, String plataforma) {
     }
 
     /**
-     * IP real del cliente. Detrás de Apache llega en X-Forwarded-For, pero el cliente puede mandar ese
-     * header inventado y Apache solo AGREGA la IP real al final: por eso se toma el último valor, y solo
-     * si la petición viene del propio servidor (el proxy). Si no, cualquiera falsificaría su IP en la
-     * bitácora y en el límite de peticiones.
+     * IP real del cliente. Detrás del proxy (Traefik en Dokploy, o Apache en el VPS anterior) llega en
+     * X-Forwarded-For, pero el cliente puede mandar ese header inventado: el proxy pone la IP real al final,
+     * por eso se toma el último valor. Solo se cree si la petición viene del propio servidor o de una red
+     * privada (Traefik llega con la IP interna de Docker); si llega directo de internet se ignora.
+     * Requisito del deploy: no publicar el puerto 8080 hacia afuera, solo por el proxy.
      */
     public static String ipCliente(HttpServletRequest req) {
         String remota = req.getRemoteAddr();
         String ip = remota;
         String xff = req.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank() && esProxyLocal(remota)) {
+        if (xff != null && !xff.isBlank() && esProxyInterno(remota)) {
             String[] partes = xff.split(",");
             ip = partes[partes.length - 1].trim();
         }
@@ -43,7 +47,15 @@ public record ContextoPeticion(String ip, String userAgent, String plataforma) {
         return ip;
     }
 
-    private static boolean esProxyLocal(String ip) {
-        return ip != null && (ip.equals("127.0.0.1") || ip.equals("::1") || ip.equals("0:0:0:0:0:0:0:1"));
+    /** 127.0.0.1, ::1, 10.x, 172.16-31.x, 192.168.x o fc00::/7. getRemoteAddr siempre es una IP: no consulta DNS. */
+    private static boolean esProxyInterno(String ip) {
+        if (ip == null || ip.isBlank()) return false;
+        try {
+            InetAddress a = InetAddress.getByName(ip);
+            boolean ipv6Privada = a instanceof Inet6Address && (a.getAddress()[0] & 0xFE) == 0xFC;
+            return a.isLoopbackAddress() || a.isSiteLocalAddress() || ipv6Privada;
+        } catch (UnknownHostException e) {
+            return false;
+        }
     }
 }
