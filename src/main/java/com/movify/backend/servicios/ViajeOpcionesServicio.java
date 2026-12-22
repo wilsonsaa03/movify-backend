@@ -48,7 +48,7 @@ public class ViajeOpcionesServicio {
     private final ViajeServicio viajes;
     private final NotificacionServicio avisos;
 
-    @Value("${app.frontend.url:https://movify.ds2.eleueleo.com}")
+    @Value("${app.frontend.url:https://movify.dabliusoluciones.tech}")
     private String urlWeb;
 
     public ViajeOpcionesServicio(JdbcTemplate db, SesionActual sesion, ActorBd actor, TarifaServicio tarifas,

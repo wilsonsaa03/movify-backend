@@ -70,18 +70,20 @@ public class EncomiendaServicio {
     private final EncomiendaCotizador cotizador;
     private final SesionActual sesion;
     private final NotificacionServicio avisos;
+    private final IntentosCodigo intentos;
     private final ObjectMapper json = new ObjectMapper();
 
-    @Value("${app.frontend.url:https://movify.ds2.eleueleo.com}")
+    @Value("${app.frontend.url:https://movify.dabliusoluciones.tech}")
     private String urlWeb;
 
     public EncomiendaServicio(JdbcTemplate db, SmsEnviador sms, EncomiendaCotizador cotizador, SesionActual sesion,
-            NotificacionServicio avisos) {
+            NotificacionServicio avisos, IntentosCodigo intentos) {
         this.db = db;
         this.sms = sms;
         this.cotizador = cotizador;
         this.sesion = sesion;
         this.avisos = avisos;
+        this.intentos = intentos;
     }
 
     /** Bultos ya validados y la cotización con la que se cobra (la misma que vio el cliente). */
@@ -187,8 +189,15 @@ public class EncomiendaServicio {
     void prepararEntrega(Long servicioId, CambioEstadoRequest req, boolean personal) {
         Map<String, Object> e = db.queryForMap(
                 "SELECT codigo_entrega, destinatario_nombre FROM servicio_encomienda WHERE servicio_id = ?", servicioId);
-        if (!personal && !String.valueOf(e.get("codigo_entrega")).equals(req.codigoEntrega())) {
-            throw new ReglaNegocioException(400, "El código de entrega no coincide. Pídeselo a quien recibe el paquete.");
+        if (!personal) {
+            // Límite de intentos (IntentosCodigo): cada 3 errores espera más; al error 15 se bloquea la cuenta
+            Long yo = sesion.usuarioId();
+            intentos.exigirPuedeIntentar(servicioId, yo, IntentosCodigo.ENTREGA);
+            if (!String.valueOf(e.get("codigo_entrega")).equals(req.codigoEntrega())) {
+                throw intentos.fallo(servicioId, yo, IntentosCodigo.ENTREGA,
+                        "El código de entrega no coincide. Pídeselo a quien recibe el paquete.");
+            }
+            intentos.acierto(servicioId, yo, IntentosCodigo.ENTREGA);
         }
         db.update("UPDATE servicio_encomienda SET entregado_a = ? WHERE servicio_id = ?",
                 ViajeServicio.firstNonBlank(req.entregadoA(), Datos.texto(e.get("destinatario_nombre"))), servicioId);

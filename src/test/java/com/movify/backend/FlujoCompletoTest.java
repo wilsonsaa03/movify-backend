@@ -596,8 +596,24 @@ class FlujoCompletoTest {
         var conPinMalo = llamar(post("/api/servicios/" + id + "/estado"), tokenTaxista, Map.of("estado", "en_curso",
                 "codigo_abordaje", malo));
         assertThat(conPinMalo.getResponse().getStatus()).isEqualTo(400);
+        assertThat(conPinMalo.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8)).contains("Te quedan 2 intentos");
         assertThat(db.queryForObject("SELECT estado FROM servicios WHERE id = ?", String.class, id)).isEqualTo("en_origen");
+        // V27: al tercer error debe esperar 2 minutos, y mientras espera ni el PIN correcto sirve
+        assertThat(llamar(post("/api/servicios/" + id + "/estado"), tokenTaxista, Map.of("estado", "en_curso",
+                "codigo_abordaje", malo)).getResponse().getStatus()).isEqualTo(400);
+        var tercero = llamar(post("/api/servicios/" + id + "/estado"), tokenTaxista, Map.of("estado", "en_curso",
+                "codigo_abordaje", malo));
+        assertThat(tercero.getResponse().getStatus()).isEqualTo(429);
+        assertThat(tercero.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8)).contains("espera 2 minutos");
+        assertThat(llamar(post("/api/servicios/" + id + "/estado"), tokenTaxista, Map.of("estado", "en_curso",
+                "codigo_abordaje", pin)).getResponse().getStatus()).isEqualTo(429);
+        assertThat(db.queryForObject("SELECT fallos FROM intentos_codigo_servicio WHERE servicio_id = ? AND tipo = 'abordaje'",
+                Integer.class, id)).isEqualTo(3);
+        // Pasaron los 2 minutos: con el PIN correcto empieza y la cuenta de errores se borra
+        db.update("UPDATE intentos_codigo_servicio SET espera_hasta = now() - interval '1 second' WHERE servicio_id = ?", id);
         ok(post("/api/servicios/" + id + "/estado"), tokenTaxista, Map.of("estado", "en_curso", "codigo_abordaje", pin));
+        assertThat(db.queryForObject("SELECT count(*) FROM intentos_codigo_servicio WHERE servicio_id = ?", Integer.class, id))
+                .isZero();
         ok(post("/api/servicios/" + id + "/estado"), tokenTaxista, Map.of("estado", "finalizado"));
         assertThat(db.queryForObject("SELECT estado FROM servicios WHERE id = ?", String.class, id)).isEqualTo("finalizado");
         ok(post("/api/servicios/" + id + "/calificar"), tokenTaxista, Map.of("puntuacion", 5, "comentario", "Muy amable"));

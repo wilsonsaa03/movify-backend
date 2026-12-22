@@ -77,10 +77,12 @@ public class ViajeServicio {
     private final TiempoReal tiempoReal;
     private final EvidenciaServicio evidencias;
     private final PagoServicio pagos;
+    private final IntentosCodigo intentos;
 
     public ViajeServicio(JdbcTemplate db, SesionActual sesion, TarifaServicio tarifas, ActorBd actor,
             ObjectProvider<SimulacionDemo> simulacion, EncomiendaServicio encomiendas, NotificacionServicio avisos,
-            SmsEnviador sms, TiempoReal tiempoReal, EvidenciaServicio evidencias, PagoServicio pagos) {
+            SmsEnviador sms, TiempoReal tiempoReal, EvidenciaServicio evidencias, PagoServicio pagos,
+            IntentosCodigo intentos) {
         this.db = db;
         this.sesion = sesion;
         this.tarifas = tarifas;
@@ -92,6 +94,7 @@ public class ViajeServicio {
         this.tiempoReal = tiempoReal;
         this.evidencias = evidencias;
         this.pagos = pagos;
+        this.intentos = intentos;
     }
 
     // ═════════════════════════════ Solicitud ═════════════════════════════
@@ -744,9 +747,16 @@ public class ViajeServicio {
     private void verificarAbordaje(Long servicioId, CambioEstadoRequest req) {
         if (req.codigoAbordaje() == null || req.codigoAbordaje().isBlank()) return;
         String pin = db.queryForObject("SELECT codigo_abordaje FROM servicios WHERE id = ?", String.class, servicioId);
-        if (pin != null && !pin.equals(req.codigoAbordaje().trim())) {
-            throw new ReglaNegocioException(400, "El PIN no coincide. Pídeselo de nuevo al pasajero.");
+        if (pin == null) return;
+        // Límite de intentos (IntentosCodigo): cada 3 errores espera más; al error 15 se bloquea la cuenta
+        Long yo = sesion.usuarioId();
+        boolean cuenta = !sesion.esPersonal();
+        if (cuenta) intentos.exigirPuedeIntentar(servicioId, yo, IntentosCodigo.ABORDAJE);
+        if (!pin.equals(req.codigoAbordaje().trim())) {
+            String mensaje = "El PIN no coincide. Pídeselo de nuevo al pasajero.";
+            throw cuenta ? intentos.fallo(servicioId, yo, IntentosCodigo.ABORDAJE, mensaje) : new ReglaNegocioException(400, mensaje);
         }
+        if (cuenta) intentos.acierto(servicioId, yo, IntentosCodigo.ABORDAJE);
     }
 
     /** Antes de finalizar: PIN de la encomienda y valor real de la compra del domicilio. */

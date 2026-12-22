@@ -75,7 +75,7 @@ public class PagoServicio {
             @Value("${app.pagos.wompi.url:https://sandbox.wompi.co/v1}") String wompiUrl,
             @Value("${app.pagos.wompi.llave-publica:}") String llavePublica,
             @Value("${app.pagos.wompi.secreto-integridad:}") String secretoIntegridad,
-            @Value("${app.pagos.correo-por-defecto:pagos@movify.co}") String correoPorDefecto) {
+            @Value("${app.pagos.correo-por-defecto:movify2.app@gmail.com}") String correoPorDefecto) {
         this.db = db;
         this.sesion = sesion;
         this.tiempoReal = tiempoReal;
