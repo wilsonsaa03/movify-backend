@@ -17,8 +17,15 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -1329,6 +1336,162 @@ class FlujoCompletoTest {
                 Map.of("celular", celular, "proposito", "registro", "codigo", c.get("codigoDesarrollo")));
         return ok(post("/api/auth/registro-movil"), null, Map.of("verificacionToken", v.get("verificacionToken"),
                 "rol", rol, "nombres", nombres, "apellidos", apellidos, "clave", clave, "aceptaTerminos", true));
+    }
+
+    // ───────────────────────── Solicitudes simultáneas (2.14, riesgo R2) ─────────────────────────
+
+    /**
+     * Varias solicitudes y varios conductores al mismo tiempo: ninguna solicitud queda con dos conductores y
+     * ningún conductor queda con dos servicios activos. Las peticiones salen de hilos distintos y arrancan
+     * juntas (CountDownLatch), cada una en su propia transacción, como pasaría con celulares reales.
+     */
+    @Test
+    @Order(75)
+    void solicitudesSimultaneasSinDobleAsignacion() throws Exception {
+        List<Conductor> conductores = List.of(
+                conductorMotoAprobado("3005550101", "marta", "1.333.444.501", "MTA11B", "7319"),
+                conductorMotoAprobado("3005550102", "jairo", "1.333.444.502", "MTB22C", "8264"),
+                conductorMotoAprobado("3005550103", "yuli", "1.333.444.503", "MTC33D", "5937"));
+        String[] clientes = new String[3];
+        for (int i = 0; i < 3; i++) {
+            clientes[i] = (String) registrar("300666010" + (i + 1), "cliente", List.of("carla", "dario", "eliana").get(i), "simultaneo",
+                    List.of("4826", "6159", "2947").get(i)).get("token");
+        }
+
+        // 1) Una solicitud, tres conductores la aceptan a la vez: solo uno la gana (se repite 3 veces)
+        for (int ronda = 1; ronda <= 3; ronda++) {
+            long id = pedirMoto(clientes[0]);
+            List<Integer> estados = alMismoTiempo(conductores.stream()
+                    .<Callable<Integer>>map(c -> () -> aceptar(id, c.token())).toList());
+            assertThat(estados).as("ronda " + ronda).filteredOn(e -> e == 200).hasSize(1);
+            assertThat(estados).as("ronda " + ronda).filteredOn(e -> e != 200).containsOnly(409);
+
+            Conductor ganador = conductores.get(estados.indexOf(200));
+            assertThat(db.queryForObject("SELECT conductor_id FROM servicios WHERE id = ?", Long.class, id))
+                    .isEqualTo(ganador.id());
+            assertThat(db.queryForObject("""
+                    SELECT count(*) FROM historial_estados
+                    WHERE ambito = 'servicio' AND registro_id = ? AND estado_nuevo = 'asignado'
+                    """, Integer.class, id)).isEqualTo(1);
+            terminar(id, ganador.token());
+        }
+
+        // 2) Dos clientes piden al mismo tiempo y UN conductor acepta las dos a la vez: solo se queda con una
+        List<Long> dos = alMismoTiempo(List.<Callable<Long>>of(() -> pedirMoto(clientes[1]), () -> pedirMoto(clientes[2])));
+        assertThat(dos).doesNotHaveDuplicates();
+        Conductor uno = conductores.get(0);
+        List<Integer> estados = alMismoTiempo(dos.stream().<Callable<Integer>>map(id -> () -> aceptar(id, uno.token())).toList());
+        assertThat(estados).containsExactlyInAnyOrder(200, 409);
+        assertThat(activosDe(uno.id())).isEqualTo(1);
+        long libre = dos.get(estados.indexOf(409));
+        assertThat(db.queryForObject("SELECT estado FROM servicios WHERE id = ?", String.class, libre)).isEqualTo("buscando");
+        // La que quedó libre la toma otro conductor sin problema
+        assertThat(aceptar(libre, conductores.get(1).token())).isEqualTo(200);
+        terminar(dos.get(estados.indexOf(200)), uno.token());
+        terminar(libre, conductores.get(1).token());
+
+        // 3) Tres solicitudes y los tres conductores intentan aceptar TODAS a la vez (9 peticiones)
+        List<Long> tres = alMismoTiempo(List.<Callable<Long>>of(
+                () -> pedirMoto(clientes[0]), () -> pedirMoto(clientes[1]), () -> pedirMoto(clientes[2])));
+        List<Callable<Integer>> todas = new ArrayList<>();
+        for (long id : tres) {
+            for (Conductor c : conductores) todas.add(() -> aceptar(id, c.token()));
+        }
+        List<Integer> nueve = alMismoTiempo(todas);
+        assertThat(nueve).filteredOn(e -> e == 200).hasSize(3);
+        assertThat(nueve).filteredOn(e -> e != 200).containsOnly(409);
+        List<Long> asignados = new ArrayList<>();
+        for (long id : tres) {
+            assertThat(db.queryForObject("SELECT estado FROM servicios WHERE id = ?", String.class, id)).isEqualTo("asignado");
+            asignados.add(db.queryForObject("SELECT conductor_id FROM servicios WHERE id = ?", Long.class, id));
+        }
+        // Cada solicitud con un conductor distinto y cada conductor con un solo servicio activo
+        assertThat(asignados).doesNotHaveDuplicates()
+                .containsExactlyInAnyOrderElementsOf(conductores.stream().map(Conductor::id).toList());
+        for (Conductor c : conductores) assertThat(activosDe(c.id())).isEqualTo(1);
+
+        for (long id : tres) {
+            long conductorId = db.queryForObject("SELECT conductor_id FROM servicios WHERE id = ?", Long.class, id);
+            terminar(id, conductores.stream().filter(c -> c.id() == conductorId).findFirst().orElseThrow().token());
+        }
+        for (Conductor c : conductores) ok(post("/api/transporte/activar"), c.token(), Map.of("activo", false));
+    }
+
+    private record Conductor(long id, String token) {
+    }
+
+    /** Mototaxista nuevo listo para trabajar: perfil, moto, documentos, aprobado por el admin, selfie y conectado. */
+    private Conductor conductorMotoAprobado(String tel, String nombre, String cedula, String placa, String clave) throws Exception {
+        Map<String, Object> r = registrar(tel, "conductor", nombre, "simultaneo", clave);
+        long id = ((Number) r.get("id")).longValue();
+        ok(post("/api/conductor/perfil"), (String) r.get("token"), Map.of("tipoIdentificacion", "CC",
+                "numeroIdentificacion", cedula, "fechaNacimiento", "1992-02-20", "categoriasLicencia", List.of("A2")));
+        String t = (String) ok(post("/api/auth/refresh"), null, Map.of("refreshToken", r.get("refreshToken"))).get("token");
+        ok(post("/api/conductor/vehiculos"), t, Map.of("tipoVehiculo", "moto", "placa", placa,
+                "marca", "Honda", "linea", "CB 125", "modeloAnio", 2023, "color", "Rojo"));
+        for (Map<String, Object> f : cast(ok(get("/api/conductor/documentos"), t, null).get("faltantes"))) {
+            var req = multipart("/api/conductor/documentos")
+                    .file(new MockMultipartFile("archivo", f.get("codigo") + ".png", "image/png", PNG))
+                    .param("tipo", (String) f.get("codigo"));
+            if (Boolean.TRUE.equals(f.get("requiere_vencimiento"))) {
+                req.param("fechaVencimiento", LocalDate.now().plusYears(1).toString());
+            }
+            var res = mvc.perform(req.header("Authorization", "Bearer " + t)).andReturn();
+            assertThat(res.getResponse().getStatus()).as(res.getResponse().getContentAsString()).isEqualTo(200);
+        }
+        ok(patch("/api/transporte/admin/conductor/" + id + "/estado"), tokenAdmin, Map.of("estado", "aprobado"));
+        String token = (String) ok(post("/api/auth/login-celular"), null, Map.of("celular", tel, "clave", clave)).get("token");
+        selfie(token);
+        ok(post("/api/transporte/activar"), token, Map.of("activo", true, "lat", LAT + 0.001, "lng", LNG));
+        return new Conductor(id, token);
+    }
+
+    private long pedirMoto(String tokenCliente) throws Exception {
+        Map<String, Object> s = ok(post("/api/servicios"), tokenCliente, Map.of("origen_lat", LAT, "origen_lng", LNG,
+                "destino_lat", 3.89, "destino_lng", -77.02, "tipo_vehiculo", "moto"));
+        return ((Number) s.get("id")).longValue();
+    }
+
+    private int aceptar(long servicioId, String tokenConductor) throws Exception {
+        return llamar(post("/api/servicios/" + servicioId + "/estado"), tokenConductor, Map.of("estado", "asignado"))
+                .getResponse().getStatus();
+    }
+
+    private void terminar(long servicioId, String tokenConductor) throws Exception {
+        for (String estado : List.of("en_origen", "en_curso", "finalizado")) {
+            ok(post("/api/servicios/" + servicioId + "/estado"), tokenConductor, Map.of("estado", estado));
+        }
+    }
+
+    private int activosDe(long conductorId) {
+        return db.queryForObject("""
+                SELECT count(*) FROM servicios
+                WHERE conductor_id = ? AND estado IN ('asignado', 'en_origen', 'en_curso')
+                """, Integer.class, conductorId);
+    }
+
+    /** Lanza todas las tareas en hilos distintos y las suelta en el mismo instante. */
+    private static <T> List<T> alMismoTiempo(List<Callable<T>> tareas) throws Exception {
+        ExecutorService hilos = Executors.newFixedThreadPool(tareas.size());
+        try {
+            CountDownLatch listos = new CountDownLatch(tareas.size());
+            CountDownLatch salida = new CountDownLatch(1);
+            List<Future<T>> futuros = new ArrayList<>();
+            for (Callable<T> tarea : tareas) {
+                futuros.add(hilos.submit(() -> {
+                    listos.countDown();
+                    salida.await();
+                    return tarea.call();
+                }));
+            }
+            assertThat(listos.await(10, TimeUnit.SECONDS)).isTrue();
+            salida.countDown();
+            List<T> resultados = new ArrayList<>();
+            for (Future<T> f : futuros) resultados.add(f.get(60, TimeUnit.SECONDS));
+            return resultados;
+        } finally {
+            hilos.shutdownNow();
+        }
     }
 
     /** Selfie del conductor antes de conectarse (V22). */

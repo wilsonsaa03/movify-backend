@@ -571,6 +571,10 @@ public class ViajeServicio {
         } else if (yo.tieneRol(Roles.CONDUCTOR) && conductor == null
                 && (ASIGNADO.equals(destino) || RECHAZAR.equals(destino))) {
             quien = ActorBd.CONDUCTOR;
+        } else if (yo.tieneRol(Roles.CONDUCTOR) && (ASIGNADO.equals(destino) || RECHAZAR.equals(destino))) {
+            // Dos conductores aceptaron a la vez: el segundo esperó el bloqueo de la fila y ya la tiene otro.
+            // No es falta de permiso (403): la app debe mostrar que otro la tomó y seguir buscando.
+            throw new ReglaNegocioException("Otro conductor ya tomó este servicio o la solicitud venció");
         } else if (sesion.esPersonal()) {
             quien = sesion.actorPersonal();
         } else {
